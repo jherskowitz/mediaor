@@ -1,0 +1,64 @@
+name: Keepalive
+
+# GitHub automatically disables scheduled workflows in a public repository once
+# 60 days pass with no repository activity. That is what silently stopped
+# deploy.yml: the cron simply stopped firing, with no failed run to notice.
+#
+# This workflow resets the inactivity clock by pushing a dated commit whenever
+# the newest commit on the default branch is older than MAX_AGE_DAYS. It is a
+# no-op on every other run, so normal development never produces extra commits.
+
+on:
+  schedule:
+    # Mondays at 06:17 UTC. Only needs to beat the 60-day deadline, and an
+    # off-the-hour minute avoids the congested top of the hour.
+    - cron: '17 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: keepalive
+  cancel-in-progress: false
+
+jobs:
+  keepalive:
+    # Skip on forks, which should not push commits back.
+    if: github.repository == 'jherskowitz/mediaor'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Refresh repository inactivity clock
+        env:
+          # Must stay comfortably under GitHub's 60-day limit so a missed or
+          # delayed scheduled run still leaves room to recover.
+          MAX_AGE_DAYS: 45
+        run: |
+          set -euo pipefail
+
+          last_commit_ts=$(git log -1 --format=%ct)
+          age_days=$(( ( $(date +%s) - last_commit_ts ) / 86400 ))
+          echo "Newest commit is ${age_days} day(s) old; threshold is ${MAX_AGE_DAYS} day(s)."
+
+          if [ "$age_days" -lt "$MAX_AGE_DAYS" ]; then
+            echo "Recent activity present - nothing to do."
+            exit 0
+          fi
+
+          date -u +%Y-%m-%dT%H:%M:%SZ > .github/keepalive
+
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add .github/keepalive
+
+          if git diff --staged --quiet; then
+            echo "Keepalive file unchanged - nothing to commit."
+            exit 0
+          fi
+
+          git commit -m 'chore: keepalive commit to keep scheduled workflows enabled'
+          git push
+          echo "Pushed keepalive commit; inactivity clock reset."
